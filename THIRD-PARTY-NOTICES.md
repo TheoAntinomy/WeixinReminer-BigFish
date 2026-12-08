@@ -14,7 +14,15 @@
 - 许可说明：<https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans>
 - 完整许可：<https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode>
 
-素材复制后未作修改、裁剪、重编码或去除署名。文件名保持素材包原始编号，中文动作名仅用于选择和显示。选取清单见 `assets/animations.json`。
+运行用 WebM 素材复制后未作修改、裁剪、重编码或去除署名。文件名保持素材包原始编号，中文动作名仅用于选择和显示。选取清单见 `assets/animations.json`。
+
+README 的两张 GIF 动作预览同样来自 PC2005-cloud / dsh-pet，未修改视频内容，保存时仅重命名文件，适用上述素材许可与署名：
+
+- `docs/images/fish-wave.gif`：原文件 `dsh-pet/assets/preview/dianji-huiying-yuanqi-huishou.gif`。
+- `docs/images/fish-happy.gif`：原文件 `dsh-pet/assets/preview/dianji-huiying-kaixin-yuedong.gif`。
+- 预览来源：<https://github.com/PC2005-cloud/dsh-pet/tree/main/dsh-pet/assets/preview>。
+
+这些图片是动作素材预览，不是本程序的实际运行录屏。
 
 **非商业限制**：不要将这些素材用于商业用途或将其作为可商用资产出售。分发时保留本署名、来源、许可链接与非商业声明。若修改素材并分享，修改部分须按 CC BY-NC-SA 4.0 相同许可发布，并说明改动。计划商业发布时，应先取得相关权利人的单独许可，或换用自己有权商用的素材。
 
