@@ -1,0 +1,8 @@
+{
+  "width": 360,
+  "margin": 18,
+  "durationMs": 8500,
+  "cooldownMs": 2500,
+  "display": "primary",
+  "storageHints": true
+}

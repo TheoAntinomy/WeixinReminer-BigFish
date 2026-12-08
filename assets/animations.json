@@ -1,0 +1,18 @@
+{
+  "name": "大肥鱼 · 微信提醒精选",
+  "author": "PC2005-cloud",
+  "source": "https://github.com/PC2005-cloud/dsh-pet",
+  "mirror": "https://github.com/accomplish07zrh-eng/dsh-aurabot-qq-mods/tree/main/pet-pack",
+  "license": "CC-BY-NC-SA-4.0",
+  "modified": false,
+  "animations": [
+    { "file": "animations/anim-078.webm", "label": "元气挥手" },
+    { "file": "animations/anim-080.webm", "label": "开心跃动" },
+    { "file": "animations/anim-079.webm", "label": "害羞惊讶" },
+    { "file": "animations/anim-081.webm", "label": "挠痒咯咯笑" },
+    { "file": "animations/anim-096.webm", "label": "被吓一跳" },
+    { "file": "animations/anim-057.webm", "label": "雀跃庆祝" },
+    { "file": "animations/anim-003.webm", "label": "东张西望" },
+    { "file": "animations/anim-106.webm", "label": "鲸鱼吐泡泡" }
+  ]
+}

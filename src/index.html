@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src 'self' file:; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <title>大肥鱼 · 微信提醒</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="reminder" aria-label="微信新消息提醒" hidden>
+    <div class="bubble" id="bubble" role="status">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="message">微信有新消息，记得看一下</span>
+      <button id="dismiss" type="button" aria-label="关闭这次提醒" title="关闭这次提醒">×</button>
+    </div>
+    <video id="pet" muted playsinline preload="auto" aria-label="大肥鱼动画"></video>
+    <span id="fallback" hidden aria-hidden="true">🐳</span>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>
