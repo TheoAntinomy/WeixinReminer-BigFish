@@ -7,6 +7,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { pathToFileURL } = require('node:url');
 const { ReminderState } = require('./reminder-state');
+const { normalizeAppearance, windowSize, clampBounds, reminderText, sanitizeSender, isIncomingEvent } = require('./presentation');
 
 const ROOT = path.resolve(__dirname, '..');
 const config = require('../config.json');
@@ -34,6 +35,18 @@ let logFile;
 let startupError = '';
 let mediaError = '';
 let smokeFailed = false;
+let settingsWindow;
+let appearance = normalizeAppearance({}, config);
+let appearancePath;
+let fadeTimer;
+let saveTimer;
+let dragTimer;
+let dragStart;
+let editing = false;
+let activeReminder = null;
+let fadingOut = false;
+let smokeNextTimer;
+let interactionUntil = 0;
 const smokeResults = [];
 
 function log(event, data = {}) {
@@ -51,13 +64,18 @@ function buildMenu() {
     { label: sourceStatus, enabled: false },
     ...(mediaError ? [{ label: '动画播放异常 · 请查看状态', enabled: false }] : []),
     { type: 'separator' },
-    { label: '测试一下（随机动作）', click: () => remind({ manual: true }) },
+    { label: `测试一下（${manifest.animations.length} 个随机动作）`, click: () => remind({ manual: true }) },
+    { label: '调整位置、大小和动作…', click: openSettings },
+    { label: '恢复右下角位置', click: () => { appearance.position = null; positionPet(); saveAppearance(); } },
+    { label: '全部动作', submenu: [...new Set(manifest.animations.map((item) => item.category || '其他'))].map((category) => ({
+      label: category, submenu: manifest.animations.filter((item) => (item.category || '其他') === category).map((item) => ({ label: item.label, click: () => remind({ manual: true, animationFile: item.file }) }))
+    })) },
     { label: '暂停提醒', type: 'checkbox', checked: state.paused, click: (item) => {
       state.paused = item.checked;
       if (state.paused) dismiss();
       buildMenu();
     } },
-    { label: '隐藏这次提醒', click: dismiss },
+    { label: '隐藏这次提醒', click: () => dismiss() },
     { type: 'separator' },
     { label: '重新连接微信检测', click: restartDetector },
     { label: '查看检测状态', click: showStatus },
@@ -78,11 +96,11 @@ function showStatus() {
     `状态：${sourceStatus}`,
     detectorStatus ? JSON.stringify(detectorStatus, null, 2) : '检测器还未返回状态。',
     '',
-    '检测器组合未读数字、Windows 提醒、文件写入变化和可见托盘闪烁。',
-    '文件写入只读变化通知，不读正文；历史同步等操作也可能触发「可能有新消息」。',
-    '请让别人发一条消息验证。若启用闪烁补充，请把微信图标从 ^ 拖到任务栏。',
-    '图标藏起来、屏幕锁定或已有未读消息持续闪烁时，无法逐条区分新消息。',
-    '连续的闪烁会合并；这里的触发次数不等于消息条数。',
+    '仅在收件通知或明确未读增长时提醒；消息文件写入本身不会触发。',
+    '发件人来自微信提供的独立会话标题/通知字段；取不到名字时使用通用文案。',
+    '姓名只用于本次气泡，不写入日志、不上传。',
+    '请分别测试自己发消息和别人发消息，确认当前微信版本的识别效果。',
+    '连续提醒会合并；这里的触发次数不等于消息条数。',
     `日志：${logFile || '不可用'}`
   ];
   if (startupError) detail.push('', `最近错误：${startupError}`);
@@ -90,58 +108,111 @@ function showStatus() {
   dialog.showMessageBox({ type: startupError || mediaError ? 'warning' : 'info', title: '微信检测状态', message: '大肥鱼提醒', detail: detail.join('\n') });
 }
 
+function saveAppearance() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { if (appearancePath) fs.writeFileSync(appearancePath, JSON.stringify(appearance, null, 2)); }
+    catch {
+      log('appearance-save-error');
+      if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.webContents.send('settings:save-error');
+    }
+  }, 200);
+}
+function appearanceData() { return { ...appearance, editing }; }
+function broadcastAppearance() {
+  if (pet && !pet.isDestroyed() && rendererReady) pet.webContents.send('reminder:appearance', appearanceData());
+  if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.webContents.send('settings:changed', appearance);
+}
 function positionPet() {
   if (!pet || pet.isDestroyed()) return;
-  const display = config.display === 'cursor'
-    ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-    : screen.getPrimaryDisplay();
+  const size = windowSize(appearance);
+  const display = appearance.position
+    ? screen.getDisplayNearestPoint(appearance.position)
+    : config.display === 'cursor' ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) : screen.getPrimaryDisplay();
   const area = display.workArea;
-  const width = Math.min(Number(config.width) || 360, area.width);
-  const height = Math.min(Math.round(width * 9 / 16) + 94, area.height);
   const margin = Math.max(0, Number(config.margin) || 18);
-  pet.setBounds({
-    x: Math.max(area.x, area.x + area.width - width - margin),
-    y: Math.max(area.y, area.y + area.height - height - margin),
-    width, height
-  });
+  const scale = Math.min(1, (area.width - 8) / size.width, (area.height - 8) / size.height);
+  pet.webContents.setZoomFactor(Math.max(0.25, scale));
+  const fitted = { width: Math.ceil(size.width * scale), height: Math.ceil(size.height * scale) };
+  const location = appearance.position || { x: area.x + area.width - fitted.width - margin, y: area.y + area.height - fitted.height - margin };
+  pet.setBounds(clampBounds({ ...location, ...fitted }, area));
+  broadcastAppearance();
 }
-
-function dismiss() {
+function updateAppearance(patch) {
+  const allowed = Object.fromEntries(['width', 'bubbleWidth', 'fontSize', 'bubbleGap', 'durationMs', 'fadeMs'].filter((key) => Number.isFinite(patch?.[key])).map((key) => [key, patch[key]]));
+  appearance = normalizeAppearance({ ...appearance, ...allowed }, config);
+  positionPet(); saveAppearance();
+  return appearance;
+}
+function fadeTo(target, callback) {
+  clearInterval(fadeTimer);
+  if (!pet || pet.isDestroyed()) return;
+  const from = pet.getOpacity();
+  const started = Date.now();
+  const duration = appearance.fadeMs;
+  fadeTimer = setInterval(() => {
+    if (!pet || pet.isDestroyed()) { clearInterval(fadeTimer); return; }
+    const progress = Math.min(1, (Date.now() - started) / duration);
+    const eased = progress * progress * (3 - 2 * progress);
+    pet.setOpacity(from + (target - from) * eased);
+    if (progress >= 1) { clearInterval(fadeTimer); fadeTimer = null; callback?.(); }
+  }, 16);
+}
+function dismiss(immediate = false) {
   clearTimeout(hideTimer);
   pendingReminder = null;
-  if (pet && !pet.isDestroyed()) {
-    pet.hide();
-    pet.webContents.send('reminder:stop');
-  }
+  if (!pet || pet.isDestroyed()) return;
+  clearInterval(dragTimer); dragStart = null;
+  activeReminder = null;
+  const hide = () => {
+    if (!pet || pet.isDestroyed()) return;
+    pet.hide(); pet.setOpacity(0); pet.webContents.send('reminder:stop'); fadingOut = false;
+  };
+  fadingOut = true;
+  if (immediate || !pet.isVisible()) { clearInterval(fadeTimer); hide(); }
+  else fadeTo(0, hide);
+}
+function openSettings() {
+  if (settingsWindow && !settingsWindow.isDestroyed()) { settingsWindow.show(); settingsWindow.focus(); return; }
+  editing = true;
+  remind({ manual: true, source: 'appearance', pinned: true });
+  const workArea = screen.getPrimaryDisplay().workArea;
+  settingsWindow = new BrowserWindow({
+    width: 570, height: Math.min(940, Math.max(620, workArea.height - 80)), minWidth: 470, minHeight: 550, title: '大肥鱼 · 外观和动作', autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'settings-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  settingsWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  settingsWindow.loadFile(path.join(__dirname, 'settings.html'));
+  settingsWindow.on('closed', () => { settingsWindow = null; editing = false; broadcastAppearance(); dismiss(); });
 }
 
-function remind({ manual = false, source = 'manual', accepted = false } = {}) {
+function remind({ manual = false, source = 'manual', accepted = false, sender = '', animationFile, pinned = false } = {}) {
   if (!manual && state.paused) return;
   if (!accepted && !state.accept(Date.now(), manual)) return;
-  if (!rendererReady) { pendingReminder = { manual, source, accepted: true }; return; }
+  if (!rendererReady) { pendingReminder = { manual, source, accepted: true, sender, animationFile, pinned }; return; }
   if (!pet || pet.isDestroyed()) return;
-  const animation = state.pick(manifest.animations);
+  const animation = manifest.animations.find((item) => item.file === animationFile) || state.pick(manifest.animations);
   const id = ++currentId;
-  clearTimeout(hideTimer);
+  interactionUntil = 0;
+  clearTimeout(hideTimer); clearInterval(fadeTimer); fadingOut = false;
   positionPet();
-  pet.showInactive();
-  pet.moveTop();
+  if (!pet.isVisible()) pet.setOpacity(0);
+  pet.showInactive(); pet.moveTop();
+  activeReminder = { id, animation, pinned: pinned || editing };
   pet.webContents.send('reminder:play', {
-    id,
-    animation: animation.label,
+    id, animation: animation.label,
     src: pathToFileURL(path.join(ROOT, 'assets', animation.file)).href,
-    text: source === 'wechat-connected' ? '已随微信启动 · 大肥鱼提醒已连接'
-      : manual ? '测试提醒 · 大肥鱼来啦'
-        : source === 'message-storage-write' ? '微信可能有新消息，看看吧' : '微信有新消息，记得看一下',
-    durationMs: Math.max(3000, Math.min(30000, Number(config.durationMs) || 8500))
+    text: reminderText({ manual, source, sender: sanitizeSender(sender) }),
+    durationMs: appearance.durationMs, pinned: activeReminder.pinned, appearance: appearanceData()
   });
-  // Main process timeout also hides a broken or unresponsive renderer.
-  hideTimer = setTimeout(dismiss, Math.max(3000, Math.min(30000, Number(config.durationMs) || 8500)) + 1200);
-  log('reminder', { source, manual, animation: animation.file });
+  // Decoder-ready event starts the fade; a fallback still handles a broken renderer.
+  if (!activeReminder.pinned) hideTimer = setTimeout(() => dismiss(), appearance.durationMs + appearance.fadeMs * 2 + 4000);
+  log('reminder', { source, manual, animation: animation.file, hasSender: Boolean(sanitizeSender(sender)) });
 }
 
 function safeDetectorEvent(event) {
-  const allowed = ['type', 'source', 'code', 'processCount', 'windowCount', 'trayCount', 'trayVisible', 'shellHook', 'winEventHook', 'unreadHook', 'uiaAvailable', 'storageWatchCount', 'storagePathCount', 'storageFileCount', 'storageActivePathCount', 'storagePolling', 'storageEventChangeCount', 'storageMetadataChangeCount', 'storageForegroundSuppressedCount', 'storageCoalescedCount', 'storageEmitCount', 'storageErrorCount', 'storagePending', 'count', 'signal', 'pid', 'hwnd'];
+  const allowed = ['type', 'source', 'code', 'processCount', 'windowCount', 'trayCount', 'trayVisible', 'shellHook', 'winEventHook', 'unreadHook', 'uiaAvailable', 'storageWatchCount', 'storagePathCount', 'storageFileCount', 'storageActivePathCount', 'storagePolling', 'storageEventChangeCount', 'storageMetadataChangeCount', 'storageForegroundSuppressedCount', 'storageCoalescedCount', 'storageEmitCount', 'storageErrorCount', 'storagePending', 'incomingOnly', 'msaaAvailable', 'sessionCount', 'sessionRowMatched', 'sessionUnreadBadgeCount', 'sessionBadgeMax', 'sessionIncomingCount', 'sessionNewRowIncoming', 'unconfirmedActivityCount', 'count', 'signal', 'pid', 'hwnd'];
   return Object.fromEntries(allowed.filter((key) => typeof event[key] === 'string' || typeof event[key] === 'number' || typeof event[key] === 'boolean').map((key) => [key, event[key]]));
 }
 
@@ -149,8 +220,9 @@ function updateDetector(event) {
   if (!event || typeof event !== 'object') return;
   const safe = safeDetectorEvent(event);
   if (event.type === 'message') {
+    if (!isIncomingEvent(event)) { log('unconfirmed-signal-ignored', { source: typeof event.source === 'string' ? event.source : 'unknown' }); return; }
     log('detected', safe);
-    remind({ source: event.source || event.signal || 'windows' });
+    remind({ source: event.source, sender: sanitizeSender(event.sender) });
     return;
   }
   if (event.type === 'ready' || event.type === 'status') {
@@ -164,11 +236,7 @@ function updateDetector(event) {
     }
     sourceStatus = Number.isFinite(processCount) && processCount === 0
       ? '等待微信启动…'
-      : Number(detectorStatus.storagePathCount) > 0 && detectorStatus.storagePolling === true
-        ? '已连接 · 监听微信消息文件变化（轮询+通知）'
-        : detectorStatus.trayVisible === true
-          ? '已连接 · 正在观察微信托盘闪烁'
-          : '监听未读/系统信号 · 托盘图标不可见';
+      : '已连接 · 仅监听收件通知 / 未读增长';
     startupError = '';
     buildMenu();
     if (event.type === 'ready' && followWechat && !demo) remind({ manual: true, source: 'wechat-connected' });
@@ -261,7 +329,7 @@ function createPet() {
   pet = new BrowserWindow({
     width: 360, height: 297, show: false, frame: false, transparent: true,
     backgroundColor: '#00000000', hasShadow: false, resizable: false,
-    skipTaskbar: true, alwaysOnTop: true, focusable: false,
+    skipTaskbar: true, alwaysOnTop: true, focusable: false, opacity: 0,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: true,
@@ -275,7 +343,7 @@ function createPet() {
   pet.webContents.on('render-process-gone', (_event, details) => {
     rendererReady = false;
     log('renderer-gone', { reason: details.reason });
-    pet.hide();
+    pet.hide(); pet.setOpacity(0);
     if (!quitting) pet.reload();
   });
   pet.loadFile(path.join(__dirname, 'index.html'));
@@ -285,28 +353,104 @@ ipcMain.on('reminder:ready', (event) => {
   if (event.sender !== pet?.webContents) return;
   rendererReady = true;
   if (pendingReminder) { const next = pendingReminder; pendingReminder = null; remind(next); }
+  else if (smoke) runSmokeNext();
   else if (demo) remind({ manual: true });
 });
 ipcMain.on('reminder:interactive', (event, interactive) => {
   if (event.sender === pet?.webContents && typeof interactive === 'boolean') {
-    pet.setIgnoreMouseEvents(!interactive, { forward: true });
+    pet.setIgnoreMouseEvents(dragStart ? false : !interactive, { forward: true });
   }
 });
 ipcMain.on('reminder:dismiss', (event) => { if (event.sender === pet?.webContents) dismiss(); });
+ipcMain.on('reminder:settings', (event) => { if (event.sender === pet?.webContents) openSettings(); });
+ipcMain.on('reminder:resize', (event, data) => {
+  if (event.sender !== pet?.webContents || !['width', 'bubbleWidth', 'fontSize'].includes(data?.field) || !Number.isFinite(data?.delta)) return;
+  updateAppearance({ [data.field]: appearance[data.field] + Math.max(-40, Math.min(40, data.delta)) });
+});
+ipcMain.on('reminder:drag', (event, action) => {
+  if (event.sender !== pet?.webContents) return;
+  log('drag', { action });
+  if (action === 'start') {
+    clearInterval(dragTimer);
+    const pointer = screen.getCursorScreenPoint();
+    const bounds = pet.getBounds();
+    dragStart = { x: pointer.x, y: pointer.y, bounds };
+    pet.setIgnoreMouseEvents(false);
+    interactionUntil = Date.now() + appearance.durationMs + 60000;
+    clearTimeout(hideTimer);
+    dragTimer = setInterval(() => {
+      if (!dragStart || !pet || pet.isDestroyed()) return;
+      const cursor = screen.getCursorScreenPoint();
+      const display = screen.getDisplayNearestPoint(cursor);
+      const next = clampBounds({ ...dragStart.bounds, x: dragStart.bounds.x + cursor.x - dragStart.x, y: dragStart.bounds.y + cursor.y - dragStart.y }, display.workArea);
+      pet.setBounds(next);
+    }, 16);
+  } else if (action === 'end' && dragStart) {
+    clearInterval(dragTimer); dragStart = null;
+    interactionUntil = Date.now() + appearance.durationMs;
+    const bounds = pet.getBounds(); appearance.position = { x: bounds.x, y: bounds.y };
+    saveAppearance();
+    if (!editing) hideTimer = setTimeout(() => dismiss(), appearance.durationMs);
+  }
+});
+ipcMain.handle('settings:get', (event) => {
+  if (event.sender !== settingsWindow?.webContents) return null;
+  return { settings: appearance, animations: manifest.animations.map(({ file, label, category }) => ({ file, label, category })) };
+});
+ipcMain.handle('settings:update', (event, patch) => {
+  if (event.sender !== settingsWindow?.webContents) return null;
+  return updateAppearance(patch);
+});
+ipcMain.handle('settings:reset', (event) => {
+  if (event.sender !== settingsWindow?.webContents) return null;
+  appearance = normalizeAppearance({}, config); positionPet(); saveAppearance(); return appearance;
+});
+ipcMain.on('settings:preview', (event, file) => {
+  if (event.sender !== settingsWindow?.webContents) return;
+  // Preview transiently so fade-out remains visible even while the editor is open.
+  editing = false;
+  remind({ manual: true, animationFile: typeof file === 'string' ? file : undefined });
+  editing = true;
+});
 ipcMain.on('reminder:finished', (event, id) => {
-  if (event.sender === pet?.webContents && id === currentId) dismiss();
+  if (event.sender === pet?.webContents && id === currentId && !dragStart && !editing && Date.now() >= interactionUntil) dismiss();
 });
 ipcMain.on('reminder:media-status', (event, data) => {
-  if (event.sender !== pet?.webContents) return;
-  const ok = data && data.status === 'playing';
+  if (event.sender !== pet?.webContents || data?.id !== currentId || !activeReminder || fadingOut) return;
+  const ok = data.status === 'playing';
+  fadeTo(1);
   log('media', { ok, animation: data?.animation, code: data?.code });
   const nextMediaError = ok ? '' : `MEDIA_${Number(data?.code) || 0}`;
   if (mediaError !== nextMediaError) { mediaError = nextMediaError; buildMenu(); }
+  if (!activeReminder.pinned && !dragStart) {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => dismiss(), appearance.durationMs + appearance.fadeMs);
+  }
   if (smoke) {
-    smokeResults.push({ ok, animation: data?.animation, width: data?.width, height: data?.height });
+    smokeResults.push({ ok, file: activeReminder.animation.file, animation: data.animation, width: data.width, height: data.height });
     if (!ok) smokeFailed = true;
+    clearTimeout(smokeNextTimer);
+    smokeNextTimer = setTimeout(runSmokeNext, 180);
   }
 });
+function removeInstanceFile() {
+  const instancePath = path.join(app.getPath('userData'), 'instance.json');
+  try {
+    const instance = JSON.parse(fs.readFileSync(instancePath, 'utf8'));
+    if (instance.pid === process.pid && instance.root === ROOT) fs.unlinkSync(instancePath);
+  } catch { /* stale state is rejected by the companion's PID and creation-time checks */ }
+}
+function runSmokeNext() {
+  const index = smokeResults.length;
+  if (index >= manifest.animations.length) {
+    const report = { ok: !smokeFailed && new Set(smokeResults.map((item) => item.file)).size === manifest.animations.length, results: smokeResults };
+    fs.writeFileSync(path.join(app.getPath('userData'), 'smoke-test.json'), JSON.stringify(report, null, 2));
+    removeInstanceFile();
+    app.exit(report.ok ? 0 : 1);
+    return;
+  }
+  remind({ manual: true, source: 'smoke-test', animationFile: manifest.animations[index].file });
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -325,6 +469,9 @@ if (!app.requestSingleInstanceLock()) {
     app.setAppUserModelId('local.weixin.fish.reminder');
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
     logFile = path.join(app.getPath('userData'), 'reminder.log');
+    appearancePath = path.join(app.getPath('userData'), 'appearance.json');
+    try { appearance = normalizeAppearance(JSON.parse(fs.readFileSync(appearancePath, 'utf8')), config); }
+    catch { appearance = normalizeAppearance({}, config); }
     try {
       if (fs.statSync(logFile).size > 1024 * 1024) fs.renameSync(logFile, logFile + '.previous');
     } catch { /* first launch */ }
@@ -349,24 +496,12 @@ if (!app.requestSingleInstanceLock()) {
     if (!smoke) startDetector();
     if (cli.includes('--integration-test')) quitTimer = setTimeout(() => app.quit(), 12000);
     if (smoke) {
-      // Verify each shipped video using the actual Electron decoder, then exit.
-      let index = 0;
-      const timer = setInterval(() => {
-        index += 1;
-        if (index < manifest.animations.length) {
-          state.lastIndex = index - 1;
-          state.random = () => index / manifest.animations.length;
-          remind({ manual: true, source: 'smoke-test' });
-        } else {
-          clearInterval(timer);
-          const report = { ok: !smokeFailed && smokeResults.length >= manifest.animations.length, results: smokeResults };
-          fs.writeFileSync(path.join(app.getPath('userData'), 'smoke-test.json'), JSON.stringify(report, null, 2));
-          app.exit(report.ok ? 0 : 1);
-        }
-      }, 2200);
-      state.lastIndex = -1;
-      state.random = () => 0;
-      quitTimer = timer;
+      // Decoder readiness advances each clip; no fixed 2-second sleep per animation.
+      quitTimer = setTimeout(() => {
+        fs.writeFileSync(path.join(app.getPath('userData'), 'smoke-test.json'), JSON.stringify({ ok: false, timeout: true, results: smokeResults }, null, 2));
+        removeInstanceFile();
+        app.exit(1);
+      }, 180000);
     }
   }).catch((error) => {
     dialog.showErrorBox('启动失败', error.message);
@@ -378,14 +513,12 @@ if (!app.requestSingleInstanceLock()) {
     clearTimeout(restartTimer);
     clearTimeout(hideTimer);
     clearInterval(quitTimer);
+    clearInterval(fadeTimer); clearInterval(dragTimer); clearTimeout(smokeNextTimer); clearTimeout(saveTimer);
+    if (appearancePath) { try { fs.writeFileSync(appearancePath, JSON.stringify(appearance, null, 2)); } catch { } }
     detectorLines?.close();
     detector?.kill();
     tray?.destroy();
-    const instancePath = path.join(app.getPath('userData'), 'instance.json');
-    try {
-      const instance = JSON.parse(fs.readFileSync(instancePath, 'utf8'));
-      if (instance.pid === process.pid && instance.root === ROOT) fs.unlinkSync(instancePath);
-    } catch { /* stale state is rejected by the companion's PID and creation-time checks */ }
+    removeInstanceFile();
     log('stop', { pid: process.pid });
   });
 }

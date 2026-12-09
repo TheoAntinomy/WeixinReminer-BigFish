@@ -37,7 +37,8 @@ test('all shipped manifest animations are local nonempty webm assets', () => {
   const root = path.resolve(__dirname, '..');
   const manifest = require('../assets/animations.json');
   assert.equal(manifest.license, 'CC-BY-NC-SA-4.0');
-  assert.equal(manifest.animations.length, 8);
+  assert.equal(manifest.animations.length, 106);
+  assert.equal(new Set(manifest.animations.map((item) => item.file)).size, 106);
   for (const animation of manifest.animations) {
     assert.match(animation.file, /^animations\/anim-\d{3}\.webm$/);
     const data = fs.readFileSync(path.join(root, 'assets', animation.file));

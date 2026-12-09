@@ -2,7 +2,7 @@
 
 ## 大肥鱼动画
 
-本项目仅复制了 8 个大肥鱼透明 WebM 动画文件，并自行实现提醒程序；未复制 AuraBot 的聊天、AI、物理行为或 QQ 模块代码。此程序不表示与原作者或 DeepSeek 官方存在合作或授权背书。
+本项目仅复制了 106 个大肥鱼透明 WebM 动画文件（约 51.8 MiB），并自行实现提醒程序；未复制 AuraBot 的聊天、AI、物理行为或 QQ 模块代码。此程序不表示与原作者或 DeepSeek 官方存在合作或授权背书。
 
 - 动画制作 / 原项目：**PC2005-cloud**，<https://github.com/PC2005-cloud/dsh-pet>
 - 本机素材来源：Aurabot 已下载的 `default-animation` 包。

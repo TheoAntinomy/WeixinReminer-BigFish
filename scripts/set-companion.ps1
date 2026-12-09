@@ -43,13 +43,18 @@ if ($previousTask) {
     while ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running' -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
     if ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') { throw 'Previous companion task did not stop; no success reported.' }
 }
-$executable = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $watcher + '"'
+$executable = Join-Path $env:SystemRoot 'System32\wscript.exe'
+$hiddenLauncher = Join-Path $PSScriptRoot 'companion-hidden.vbs'
+if (-not (Test-Path -LiteralPath $hiddenLauncher)) { throw 'companion-hidden.vbs is missing.' }
+$arguments = '//nologo "' + $hiddenLauncher + '"'
 $action = New-ScheduledTaskAction -Execute $executable -Argument $arguments -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
+# Self-healing: if the companion is ever terminated (Task Scheduler, security tooling,
+# console close), the next 5-minute tick starts it again. IgnoreNew prevents duplicates.
+$repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
 $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Weixin fish reminder: runs in the logged-in user desktop, independent of the installer/DSH process tree.' -Force | Out-Null
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger, $repeat) -Principal $principal -Settings $settings -Description 'Weixin fish reminder: runs in the logged-in user desktop, independent of the installer/DSH process tree.' -Force | Out-Null
 # Stop only previous copies of our exact watcher; scheduler starts the replacement.
 Get-CimInstance Win32_Process -Filter "name='powershell.exe'" | Where-Object {
     $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($watcher)

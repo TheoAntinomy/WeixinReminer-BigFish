@@ -4,5 +4,9 @@
   "durationMs": 8500,
   "cooldownMs": 2500,
   "display": "primary",
-  "storageHints": true
+  "storageHints": true,
+  "bubbleWidth": 300,
+  "fontSize": 16,
+  "bubbleGap": 10,
+  "fadeMs": 500
 }

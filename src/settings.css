@@ -1,0 +1,25 @@
+:root { font-family: "Microsoft YaHei UI", sans-serif; color: #23453a; background: #f4f9f6; color-scheme: light; }
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; padding: 20px 24px; display: flex; flex-direction: column; overflow: auto; }
+header { flex: 0 0 auto; }
+header h1 { font-size: 24px; margin: 0 0 8px; }
+p { font-size: 13px; color: #627c70; line-height: 1.7; margin: 6px 0 12px; }
+section { flex: 0 0 auto; padding: 16px 18px; margin: 10px 0; background: white; border: 1px solid #dce9e1; border-radius: 16px; }
+section.actions { flex: 1 1 auto; min-height: 280px; display: flex; flex-direction: column; }
+h2 { font-size: 17px; margin: 0 0 10px; }
+small { font-size: 12px; color: #6a8b7a; }
+.sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
+label { display: block; font-size: 13px; margin: 8px 0; min-width: 0; }
+output { float: right; font-variant-numeric: tabular-nums; color: #21845a; }
+input[type=range] { display: block; width: 100%; margin: 6px 0 0; accent-color: #298a65; }
+input[type=search], select { font: inherit; font-size: 13px; border: 1px solid #cfdfd4; border-radius: 8px; padding: 9px; background: #fff; color: inherit; }
+input[type=search] { width: 65%; }
+select { width: 32%; margin-left: 2%; }
+button { font: inherit; font-size: 12px; color: #28684e; background: #f1faf5; border: 1px solid #cae3d4; border-radius: 8px; padding: 9px 12px; cursor: pointer; }
+button:hover { background: #dbf1e5; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #499b79; outline-offset: 2px; }
+.buttons { display: flex; gap: 10px; margin-top: 12px; }
+.animations { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1 1 auto; min-height: 120px; overflow: auto; margin-top: 12px; padding-right: 4px; align-content: start; }
+.animations button { text-align: left; }
+footer { flex: 0 0 auto; font-size: 12px; color: #6a8377; line-height: 1.7; padding-bottom: 4px; margin-top: auto; }

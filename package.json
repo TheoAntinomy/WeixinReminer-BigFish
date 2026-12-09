@@ -1,6 +1,6 @@
 {
   "name": "weixin-fish-reminder",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Windows 微信新消息大肥鱼动画提醒（独立运行，不注入微信）",
   "main": "src/main.js",

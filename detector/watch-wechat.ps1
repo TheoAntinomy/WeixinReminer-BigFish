@@ -32,6 +32,7 @@ public static class WechatWatcher
     [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint a, uint b, IntPtr m, WinEventProc cb, uint p, uint t, uint f);
     [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr h);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr p);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
@@ -74,19 +75,33 @@ public static class WechatWatcher
         lock (gate) { Console.WriteLine("{\"type\":\"" + type + "\"," + fields + "}"); Console.Out.Flush(); }
     }
     static void Error(string code) { Emit("error", "\"code\":\"" + code + "\""); }
+    static readonly IncomingPolicy incomingPolicy = new IncomingPolicy();
+    static long rejectedActivity;
+    static bool diagnosticsOnly;
+    static void Incoming(string source, int count, string sender)
+    {
+        if (diagnosticsOnly) return;
+        string safe = IncomingPolicy.SafeSender(sender);
+        string senderField = safe == null ? "" : ",\"sender\":\"" + JsonEscape(safe) + "\"";
+        Emit("message", "\"incoming\":true,\"source\":\"" + source + "\",\"count\":" + count + senderField);
+    }
+    static string JsonEscape(string value)
+    {
+        return value.Replace("\\", "\\\\").Replace("\"", "\\\"");
+    }
     static void Signal(string source, IntPtr handle)
     {
+        // Alerts/flash/storage activity are wake-up hints, never incoming evidence.
         if (!IsWechat(ProcessName(handle))) return;
-        string key = source + ":" + handle.ToInt64();
-        lock (gate)
-        {
-            DateTime previous;
-            if (seen.TryGetValue(key, out previous) && (DateTime.UtcNow - previous).TotalMilliseconds < 2500) return;
-            seen[key] = DateTime.UtcNow;
-        }
-        Emit("message", "\"source\":\"" + source + "\"");
+        rejectedActivity++;
+        PollUnread(handle);
+        PollMainWindow();
     }
-    static void TrayMessage(string source, int count) { Emit("message", "\"source\":\"" + source + "\",\"count\":" + count); }
+    static void TrayMessage(string source, int count)
+    {
+        if (source == "tray-unread-increase" && count > 0) Incoming(source, count, null);
+        else { rejectedActivity++; PollMainWindow(); }
+    }
     static void OnAlert(IntPtr h, uint e, IntPtr w, int o, int c, uint t, uint tm) { Signal("win-event-alert", w); }
     static void OnName(IntPtr h, uint e, IntPtr w, int o, int c, uint t, uint tm)
     {
@@ -99,14 +114,39 @@ public static class WechatWatcher
         StringBuilder cls = new StringBuilder(128);
         GetClassName(handle, cls, cls.Capacity);
         if (cls.ToString() != "WeChatMainWndForPC" && cls.ToString() != "mmui::MainWindow") return;
+        AccessibleIncomingWatcher.PollMain(handle);
         StringBuilder title = new StringBuilder(80);
         GetWindowText(handle, title, title.Capacity);
         int count;
         if (!TryUnread(title.ToString(), out count)) return;
-        int before;
-        long key = handle.ToInt64();
-        if (unread.TryGetValue(key, out before) && count > before) Signal("main-unread-increase", handle);
-        unread[key] = count;
+        if (incomingPolicy.ObserveUnread("main:" + handle.ToInt64(), count, DateTime.UtcNow)) Incoming("main-unread-increase", count, null);
+    }
+    static IntPtr mainWindow;
+    static DateTime lastMainPoll = DateTime.MinValue;
+    static void PollMainWindow()
+    {
+        // Poll the main window about twice per second instead of waiting for the slower
+        // status snapshot, so a badge that disappears quickly can still be observed.
+        // This only speeds up sampling; MSAA unread evidence alone can emit.
+        DateTime now = DateTime.UtcNow;
+        if ((now - lastMainPoll).TotalMilliseconds < 450) return;
+        lastMainPoll = now;
+        if (mainWindow != IntPtr.Zero)
+        {
+            StringBuilder cachedClass = new StringBuilder(128);
+            GetClassName(mainWindow, cachedClass, cachedClass.Capacity);
+            string cachedName = cachedClass.ToString();
+            if (IsWindow(mainWindow) && (cachedName == "WeChatMainWndForPC" || cachedName == "mmui::MainWindow")) { PollUnread(mainWindow); return; }
+            mainWindow = IntPtr.Zero;
+        }
+        EnumWindows(delegate(IntPtr h, IntPtr p)
+        {
+            StringBuilder cls = new StringBuilder(128);
+            GetClassName(h, cls, cls.Capacity);
+            if (cls.ToString() == "WeChatMainWndForPC" || cls.ToString() == "mmui::MainWindow") { mainWindow = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        if (mainWindow != IntPtr.Zero) PollUnread(mainWindow);
     }
     public static bool TryUnread(string title, out int count)
     {
@@ -137,6 +177,8 @@ public static class WechatWatcher
             + ",\"trayCount\":" + TrayWatcher.IconCount
             + ",\"trayVisible\":" + (TrayWatcher.Visible ? "true" : "false")
             + ",\"uiaAvailable\":" + (TrayWatcher.Available ? "true" : "false")
+            + ",\"unconfirmedActivityCount\":" + rejectedActivity
+            + "," + AccessibleIncomingWatcher.StatusFields()
             + "," + StorageWatcher.StatusFields();
     }
     static void PollStatus(bool force)
@@ -156,6 +198,7 @@ public static class WechatWatcher
                 bool parentGone = false;
                 if (parentPid > 0) { try { using (Process p = Process.GetProcessById(parentPid)) parentGone = p.HasExited; } catch { parentGone = true; } }
                 if (parentGone) { PostThreadMessage(threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); return IntPtr.Zero; }
+                PollMainWindow();
                 StorageWatcher.Poll();
                 TrayWatcher.Poll();
                 PollStatus(false);
@@ -166,6 +209,8 @@ public static class WechatWatcher
     }
     public static void Probe(int seconds, bool storageEnabled)
     {
+        diagnosticsOnly = true;
+        AccessibleIncomingWatcher.Init(Incoming);
         StorageWatcher.Init(TrayMessage, storageEnabled);
         TrayWatcher.Init(TrayMessage);
         TrayWatcher.Poll();
@@ -188,6 +233,7 @@ public static class WechatWatcher
         shellMessage = RegisterWindowMessage("SHELLHOOK");
         // Set the DPI context before creating any HWND, so UIA and pixels agree.
         TrayWatcher.Init(TrayMessage);
+        AccessibleIncomingWatcher.Init(Incoming);
         WNDCLASSEX wc = new WNDCLASSEX();
         wc.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
         wc.lpfnWndProc = windowCallback;
@@ -224,15 +270,18 @@ public static class WechatWatcher
 }
 '@
 try {
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing,Accessibility
     $references = @('System.dll', [System.Windows.Automation.AutomationElement].Assembly.Location,
         [System.Windows.Automation.ControlType].Assembly.Location, [System.Windows.Rect].Assembly.Location,
-        [System.Drawing.Bitmap].Assembly.Location) | Select-Object -Unique
+        [System.Drawing.Bitmap].Assembly.Location, [Accessibility.IAccessible].Assembly.Location) | Select-Object -Unique
     $traySource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'TrayWatcher.cs'), [System.Text.Encoding]::UTF8)
     # PowerShell 5 Add-Type accepts one source string: place all imports first.
     $storageSource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'StorageWatcher.cs'), [System.Text.Encoding]::UTF8)
-    $imports = "using System.Drawing;`nusing System.Text.RegularExpressions;`nusing System.Windows.Automation;`nusing System.IO;`nusing Microsoft.Win32;`n"
-    $combinedSource = $imports + $source + "`n" + [regex]::Replace($traySource, '(?m)^using [^;]+;\r?\n', '') + "`n" + [regex]::Replace($storageSource, '(?m)^using [^;]+;\r?\n', '')
+    $policySource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'IncomingPolicy.cs'), [System.Text.Encoding]::UTF8)
+    $accessibleSource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'AccessibleIncomingWatcher.cs'), [System.Text.Encoding]::UTF8)
+    $imports = "using System.Drawing;`nusing System.Text.RegularExpressions;`nusing System.Windows.Automation;`nusing System.IO;`nusing Microsoft.Win32;`nusing Accessibility;`n"
+    $combinedSource = $imports + $source
+    foreach ($unit in @($traySource, $storageSource, $policySource, $accessibleSource)) { $combinedSource += "`n" + [regex]::Replace($unit, '(?m)^using [^;]+;\r?\n', '') }
     Add-Type -TypeDefinition $combinedSource -Language CSharp -ReferencedAssemblies $references -ErrorAction Stop
     if ($ProbeOnly) { [WechatWatcher]::Probe([Math]::Max(0, [Math]::Min(60, $ProbeSeconds)), -not $DisableStorageHints) }
     else { [WechatWatcher]::Run($ParentProcessId, -not $DisableStorageHints) }

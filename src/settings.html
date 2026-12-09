@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'"><title>大肥鱼 · 外观和动作</title><link rel="stylesheet" href="settings.css"></head>
+<body><header><h1>🐳 大肥鱼，按你的习惯来</h1><p>预览中的大肥鱼可直接拖动，所有调整都会自动保存。</p></header>
+<section><h2>大小与位置</h2>
+<div class="sliders">
+<label>大肥鱼宽度 <output id="width-value"></output><input id="width" type="range" min="160" max="900" step="10"></label>
+<label>信息气泡宽度 <output id="bubbleWidth-value"></output><input id="bubbleWidth" type="range" min="180" max="760" step="10"></label>
+<label>信息文字大小 <output id="fontSize-value"></output><input id="fontSize" type="range" min="12" max="36" step="1"></label>
+<label>气泡与大肥鱼间距 <output id="bubbleGap-value"></output><input id="bubbleGap" type="range" min="0" max="100" step="2"></label>
+<label>显示时长 <output id="durationMs-value"></output><input id="durationMs" type="range" min="3000" max="30000" step="500"></label>
+<label>淡入 / 淡出时长 <output id="fadeMs-value"></output><input id="fadeMs" type="range" min="150" max="2000" step="50"></label>
+</div>
+<div class="buttons"><button id="reset" type="button">恢复默认大小和右下角位置</button><button id="preview" type="button">预览淡入淡出</button></div>
+</section>
+<section class="actions"><h2>本地动作 <small id="count"></small></h2><p>默认从所有动作随机选择，也可以搜索后点播。</p><input id="search" type="search" placeholder="搜索动作，例如：挥手、吃、跳舞" aria-label="搜索动作"><select id="category" aria-label="动作分类"><option value="">全部分类</option></select><div id="animations" class="animations"></div></section>
+<footer id="status" role="status">设置只保存在本机，不上传发件人或消息内容。</footer><script src="settings.js"></script></body></html>
