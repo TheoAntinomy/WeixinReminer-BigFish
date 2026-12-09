@@ -33,6 +33,7 @@ public static class WechatWatcher
     [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr h);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr p);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
@@ -76,11 +77,19 @@ public static class WechatWatcher
     }
     static void Error(string code) { Emit("error", "\"code\":\"" + code + "\""); }
     static readonly IncomingPolicy incomingPolicy = new IncomingPolicy();
-    static long rejectedActivity;
+    static long rejectedActivity, alertActivity, flashActivity, storageActivity, trayActivity, nameActivity;
+    static long flashIncoming;
+    static DateTime lastFlashEmit = DateTime.MinValue;
+    static DateTime lastIncomingEmit = DateTime.MinValue;
+    static long dedupedIncoming;
     static bool diagnosticsOnly;
     static void Incoming(string source, int count, string sender)
     {
         if (diagnosticsOnly) return;
+        // Session and flash paths can both see one arrival (e.g. right after the list
+        // refreshes); keep one popup per burst across all sources.
+        if ((DateTime.UtcNow - lastIncomingEmit).TotalSeconds < 5) { dedupedIncoming++; return; }
+        lastIncomingEmit = DateTime.UtcNow;
         string safe = IncomingPolicy.SafeSender(sender);
         string senderField = safe == null ? "" : ",\"sender\":\"" + JsonEscape(safe) + "\"";
         Emit("message", "\"incoming\":true,\"source\":\"" + source + "\",\"count\":" + count + senderField);
@@ -91,21 +100,43 @@ public static class WechatWatcher
     }
     static void Signal(string source, IntPtr handle)
     {
-        // Alerts/flash/storage activity are wake-up hints, never incoming evidence.
+        // Alerts/flash/storage activity are wake-up hints, never incoming evidence on their own.
         if (!IsWechat(ProcessName(handle))) return;
         rejectedActivity++;
+        if (source == "shell-flash")
+        {
+            flashActivity++;
+            // The tray window's MSAA list is frozen, so fall back to a taskbar flash
+            // corroborated by a recent message-store write. Sending from this PC writes
+            // to the store but does not flash, which keeps self-sent messages quiet.
+            IntPtr main = mainWindow != IntPtr.Zero ? mainWindow : handle;
+            double age = (DateTime.UtcNow - StorageWatcher.LastActivity).TotalSeconds;
+            if (!IsWindowVisible(main) && age >= 0 && age < 30 && (DateTime.UtcNow - lastFlashEmit).TotalSeconds > 3)
+            {
+                lastFlashEmit = DateTime.UtcNow;
+                flashIncoming++;
+                Incoming("flash-with-storage", 1, null);
+            }
+        }
+        else if (source == "win-event-alert") alertActivity++;
         PollUnread(handle);
         PollMainWindow();
     }
     static void TrayMessage(string source, int count)
     {
         if (source == "tray-unread-increase" && count > 0) Incoming(source, count, null);
-        else { rejectedActivity++; PollMainWindow(); }
+        else
+        {
+            rejectedActivity++;
+            if (source == "message-storage-write") storageActivity++;
+            else trayActivity++;
+            PollMainWindow();
+        }
     }
     static void OnAlert(IntPtr h, uint e, IntPtr w, int o, int c, uint t, uint tm) { Signal("win-event-alert", w); }
     static void OnName(IntPtr h, uint e, IntPtr w, int o, int c, uint t, uint tm)
     {
-        if (o == 0 && c == 0 && IsWechat(ProcessName(w))) PollUnread(w);
+        if (o == 0 && c == 0 && IsWechat(ProcessName(w))) { nameActivity++; PollUnread(w); }
     }
     static void PollUnread(IntPtr handle)
     {
@@ -136,7 +167,11 @@ public static class WechatWatcher
             StringBuilder cachedClass = new StringBuilder(128);
             GetClassName(mainWindow, cachedClass, cachedClass.Capacity);
             string cachedName = cachedClass.ToString();
-            if (IsWindow(mainWindow) && (cachedName == "WeChatMainWndForPC" || cachedName == "mmui::MainWindow")) { PollUnread(mainWindow); return; }
+            if (IsWindow(mainWindow) && (cachedName == "WeChatMainWndForPC" || cachedName == "mmui::MainWindow"))
+            {
+                PollUnread(mainWindow);
+                return;
+            }
             mainWindow = IntPtr.Zero;
         }
         EnumWindows(delegate(IntPtr h, IntPtr p)
@@ -146,7 +181,7 @@ public static class WechatWatcher
             if (cls.ToString() == "WeChatMainWndForPC" || cls.ToString() == "mmui::MainWindow") { mainWindow = h; return false; }
             return true;
         }, IntPtr.Zero);
-        if (mainWindow != IntPtr.Zero) PollUnread(mainWindow);
+        if (mainWindow != IntPtr.Zero) { PollUnread(mainWindow); }
     }
     public static bool TryUnread(string title, out int count)
     {
@@ -178,6 +213,10 @@ public static class WechatWatcher
             + ",\"trayVisible\":" + (TrayWatcher.Visible ? "true" : "false")
             + ",\"uiaAvailable\":" + (TrayWatcher.Available ? "true" : "false")
             + ",\"unconfirmedActivityCount\":" + rejectedActivity
+            + ",\"alertActivity\":" + alertActivity + ",\"flashActivity\":" + flashActivity
+            + ",\"storageActivity\":" + storageActivity + ",\"trayActivity\":" + trayActivity
+            + ",\"nameActivity\":" + nameActivity + ",\"flashIncomingCount\":" + flashIncoming
+            + ",\"dedupedIncomingCount\":" + dedupedIncoming
             + "," + AccessibleIncomingWatcher.StatusFields()
             + "," + StorageWatcher.StatusFields();
     }

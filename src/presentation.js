@@ -41,7 +41,7 @@ function reminderText({ manual, source, sender }) {
   const name = sanitizeSender(sender);
   return name ? `（${name}）来找你了` : '有人来找你了 · 微信有新消息';
 }
-const INCOMING_SOURCES = new Set(['main-unread-increase', 'tray-unread-increase', 'wechat-notification', 'wechat-notification-show', 'incoming-notification', 'session-unread-increase']);
+const INCOMING_SOURCES = new Set(['main-unread-increase', 'tray-unread-increase', 'wechat-notification', 'wechat-notification-show', 'incoming-notification', 'session-unread-increase', 'flash-with-storage']);
 function isIncomingEvent(event) {
   return event && event.type === 'message' && event.incoming === true && INCOMING_SOURCES.has(event.source);
 }

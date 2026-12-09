@@ -27,6 +27,9 @@ public static class StorageWatcher
     static long eventChanges, metadataChanges, foregroundSuppressed, coalesced, emitted, errors;
     static Action<string, int> callback;
     public static int WatcherCount { get { lock (gate) return watchers.Count; } }
+    // UTC time of the last coalesced message-store write; used only to corroborate a
+    // taskbar flash, never as a trigger on its own.
+    public static DateTime LastActivity { get; private set; }
     public static bool IsMessageFile(string name) { return MessageFile.IsMatch(name ?? ""); }
     // Anonymous diagnostics only: never include account names or file paths.
     public static string StatusFields()
@@ -205,6 +208,7 @@ public static class StorageWatcher
             pending = false;
             if (suppressForeground && WechatForeground()) { foregroundSuppressed++; return; }
             lastEmit = now; emitted++; notify = callback;
+            LastActivity = now;
         }
         if (notify != null) notify("message-storage-write", -1);
     }
